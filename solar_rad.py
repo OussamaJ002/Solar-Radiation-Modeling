@@ -299,392 +299,96 @@ plt.grid(True)
 plt.tight_layout()
 plt.show()
 
-
-
-# -*- coding: utf-8 -*-
-# ------------------------------------------------------------
-# Comparaison des modèles El Maghouchi / Cooper / ASHRAE
-# contre mesures Global (fichier 5 colonnes : Diffuse | Global | Temp | HR | Vent)
-# ------------------------------------------------------------
-
 # =========================
-# 0) PARAMÈTRES & DONNÉES
+# 7) RNN — prediction of (GHI)
 # =========================
 
-data_mar = pd.read_csv(file, delimiter='\t')
-data_mar.columns = ['I_diff', 'I_glob', 'T_air', 'RH', 'Wind']
-print("==========================")
-print("Show the marrakech file")
-print(data_mar)
-print("==========================")
-
-
-
-
-# Coordonnées (Marrakech par défaut — cohérent avec ton fichier)
-LAT_DEG = 31.63
-LON_DEG = -8.01
-ALT_M   = 466
-
-
-
-
-LS = 0.0                # Longitude standard (Maroc ~ UTC+0)
-DT = 1.0                # pas horaire (h)
-LAT_RAD = math.radians(LAT_DEG)
-
-# Charger les mesures
-# Ton extrait montre des tabulations -> np.loadtxt() sans delimiter explicite marche.
 data = np.loadtxt(file)
-I_diff = data[:, 0]     # Diffuse (W/m²)
-I_glob = data[:, 1]     # Global  (W/m²)
-T_air  = data[:, 2]     # Temp (°C)
-RH     = data[:, 3]     # Humidité relative (%)
-Wind   = data[:, 4]     # Vent (m/s)
-
-N = len(I_glob)         # devrait être ~ 24*365 (=8760) pour une année
-if N % 24 != 0:
-    print(f"[Avertissement] Nombre de lignes ({N}) pas multiple de 24 : vérifie ton fichier.")
-NDAYS = N // 24
-
-# =========================
-# 1) OUTILS GÉOMÉTRIQUES
-# =========================
-
-# Mois non bissextile
-MONTH_LEN = [31,28,31,30,31,30,31,31,30,31,30,31]
-MONTH_EDGE = np.cumsum([0] + MONTH_LEN)  # [0,31,59,...,365]
-
-def day_to_month(day_idx_1based):
-    """Convertit un jour julien (1..365) en numéro de mois (1..12)."""
-    # Cherche m tel que MONTH_EDGE[m-1] < J <= MONTH_EDGE[m]
-    for m in range(1, 13):
-        if MONTH_EDGE[m-1] < day_idx_1based <= MONTH_EDGE[m]:
-            return m
-    return 12
-
-def E0_correction(J):
-    # Correction Terre-Soleil
-    return 1.0 + 0.033 * math.cos(2*math.pi*J/365.0)
-
-def declination_deg(J):
-    # Déclinaison en degrés
-    return 23.45 * math.sin(2*math.pi*(J + 284)/365.0)
-
-def equation_of_time_hours(J):
-    # Équation du temps (heures) — forme courante
-    return (450.8*math.sin(2*math.pi*J/365 - 0.026903)
-          + 595.4*math.sin(4*math.pi*J/365 + 0.352835)) / 3600.0
-
-def hour_angle_rad(Tsv):
-    # 15° par heure -> radians
-    return math.radians(15.0 * (12.0 - Tsv))
-
-def elevation_rad(lat_rad, dec_deg, w_rad):
-    dec = math.radians(dec_deg)
-    return math.asin(math.sin(lat_rad)*math.sin(dec) + math.cos(lat_rad)*math.cos(dec)*math.cos(w_rad))
-
-def zenith_rad(lat_rad, dec_deg, w_rad):
-    dec = math.radians(dec_deg)
-    return math.acos(math.sin(lat_rad)*math.sin(dec) + math.cos(lat_rad)*math.cos(dec)*math.cos(w_rad))
-
-def Dhg_hours(Ls, lon):
-    # Différence de longitude (heures) : 4 min par degré
-    return (4.0/60.0) * (Ls - lon)
-
-# =========================
-# 2) CONSTANTES ASHRAE (par mois)
-# =========================
-# (A, B, C) pour mois 1..12
-ASHRAE_ABC = {
-    1:  (1230, 0.142, 0.058),
-    2:  (1215, 0.144, 0.060),
-    3:  (1186, 0.156, 0.071),
-    4:  (1136, 0.180, 0.097),
-    5:  (1104, 0.196, 0.121),
-    6:  (1088, 0.205, 0.134),
-    7:  (1085, 0.207, 0.136),
-    8:  (1107, 0.201, 0.122),
-    9:  (1152, 0.177, 0.092),
-    10: (1193, 0.160, 0.073),
-    11: (1221, 0.149, 0.063),
-    12: (1234, 0.142, 0.057),
-}
-
-# =========================
-# 3) TABLEAUX PLEIN FORMAT
-# =========================
-EG_EL_full = np.full(N, np.nan)
-EG_AS_full = np.full(N, np.nan)
-EG_CO_full = np.full(N, np.nan)
-
-
-test = np.full(N, np.nan)
-# =========================
-# 4) BOUCLE ANNUELLE (JOURS x HEURES)
-# =========================
-
-Dhg = Dhg_hours(LS, LON_DEG)
-i=0
-# On parcourt les jours 1..NDAYS (si N=8760, NDAYS=365)
-for day0 in range(NDAYS):
-    J = day0 + 1                       # jour julien 1..365
-    m = day_to_month(J)                # mois (1..12) pour ASHRAE
-    A, B, C = ASHRAE_ABC[m]
-
-    E0 = E0_correction(J)
-    Dec_deg = declination_deg(J)
-    Et = equation_of_time_hours(J)
-
-    # facteur de turbidité El Maghouchi (en radians, cohérent)
-    fact_turb = 0.796 - 0.01 * math.sin(2*math.pi*(J + 284)/365.0)
-
-    for hour in range(24):
-        # index absolu dans 0..N-1
-        idx = day0*24 + hour
-        
-        test[i]=idx
-        i+=1
-        if idx >= N:
-            break
-
-        # Temps solaire vrai
-        Tsv = hour - DT + Dhg + Et
-        w = hour_angle_rad(Tsv)
-
-        # Élévation & zénith
-        h  = elevation_rad(LAT_RAD, Dec_deg, w)
-        Oz = zenith_rad(LAT_RAD, Dec_deg, w)
-
-        if h < 0:
-            # Nuit : on ne remplit rien (reste NaN)
-            continue
-
-        # Protection numérique près lever/coucher
-        sinh = max(1e-6, math.sin(h))
-        cosz = max(1e-6, math.cos(Oz))
-
-        # --- Modèle El Maghouchi (global horizontal)
-        Edir_el   = I0 * E0 * fact_turb * math.exp(-0.13/sinh) * sinh
-        Ediff_el  = 120.0 * fact_turb * math.exp(-1.0/(0.4511 + sinh))
-        Eglob_el  = Edir_el + Ediff_el
-
-        # --- Modèle Cooper (global horizontal)
-        Edir_co   = I0 * sinh
-        Ediff_co  = 125.0 * (sinh**0.4)
-        Eglob_co  = Edir_co + Ediff_co
-
-        # --- Modèle ASHRAE (global horizontal)
-        Edn_as    = A * math.exp(-B / cosz)      # beam on normal
-        Ediff_as  = C * Edn_as
-        Eglob_as  = Edn_as * cosz + Ediff_as     # horizontal
-
-        # Écriture plein format à l’index de l’heure courante
-        EG_EL_full[idx] = Eglob_el
-        EG_CO_full[idx] = Eglob_co
-        EG_AS_full[idx] = Eglob_as
-
-
-
-# =========================
-# 5) MÉTRIQUES ALIGNÉES
-# =========================
-
-# Masque "jour" léger côté mesures pour écarter bruit ~0 la nuit
-day_mask = I_glob > 0.0
-
-mask_EL = (~np.isnan(EG_EL_full)) & np.isfinite(I_glob) & day_mask
-mask_CO = (~np.isnan(EG_CO_full)) & np.isfinite(I_glob) & day_mask
-mask_AS = (~np.isnan(EG_AS_full)) & np.isfinite(I_glob) & day_mask
-
-print("Nb points valides -> EL:", mask_EL.sum(), "AS:", mask_AS.sum(), "CO:", mask_CO.sum())
-
-print("========================================================================================================")
-data_computed_gpt = pd.DataFrame({'Time':test,
-                                  'Eg':EG_EL_full})
-mask_computed_gpt = I_glob > 5
-filterd_computed_gpt = data_computed_gpt[day_mask]
-print(filterd_computed_gpt)
-
-
-print("New dataframe of data computed by model made by gpt we want to check the length of data")
-print(EG_EL_full[day_mask])
-print("========================================================================================================")
-
-
-
-print("========================================================================================================")
-print("Dataframe made by me")
-test_1 = pd.DataFrame({
-    'Temps' : T9,
-    'EG_EL_Maghouchi': EG_EL_Maghouchi
-})
-
-print("We show time")
-print(test_1)
-print("========================================================================================================")
-
-
-
-
-
-def mbe(yhat, y):
-    return np.mean(yhat - y)
-def mae(yhat, y):
-    return np.mean(np.abs(yhat - y))
-def rmse(yhat, y):
-    return np.sqrt(np.mean((yhat - y)**2))
-
-# Séries alignées (même index)
-MBE_EL = mbe(EG_EL_full[mask_EL], I_glob[mask_EL])
-MAE_EL = mae(EG_EL_full[mask_EL], I_glob[mask_EL])
-RMSE_EL = rmse(EG_EL_full[mask_EL], I_glob[mask_EL])
-
-MBE_CO = mbe(EG_CO_full[mask_CO], I_glob[mask_CO])
-MAE_CO = mae(EG_CO_full[mask_CO], I_glob[mask_CO])
-RMSE_CO = rmse(EG_CO_full[mask_CO], I_glob[mask_CO])
-
-MBE_AS = mbe(EG_AS_full[mask_AS], I_glob[mask_AS])
-MAE_AS = mae(EG_AS_full[mask_AS], I_glob[mask_AS])
-RMSE_AS = rmse(EG_AS_full[mask_AS], I_glob[mask_AS])
-
-print("El Maghouchi -> MBE: %.3f, MAE: %.3f, RMSE: %.3f" % (MBE_EL, MAE_EL, RMSE_EL))
-print("Cooper       -> MBE: %.3f, MAE: %.3f, RMSE: %.3f" % (MBE_CO, MAE_CO, RMSE_CO))
-print("ASHRAE       -> MBE: %.3f, MAE: %.3f, RMSE: %.3f" % (MBE_AS, MAE_AS, RMSE_AS))
-
-# Choix du "meilleur" — je recommande RMSE (mais tu peux changer)
-rmse_vals = {"ElMaghouchi": RMSE_EL, "Cooper": RMSE_CO, "ASHRAE": RMSE_AS}
-best = min(rmse_vals, key=rmse_vals.get)
-print(f"==> Modèle gagnant (RMSE) : {best}")
-
-# =========================
-# Use RNN to do predictions
-# =========================
-
-
-
-
-
-
-
-# =========================
-# 6) ANN pour PRÉDICTION instantanée du GHI
-# =========================
-# Objectif : prédire I_glob (GHI mesuré) à l’instant t à partir de:
-# - géométrie solaire (cosz, sin(h), E0*I0*cosz ~ clair-ciel),
-# - encodage calendrier (jour & heure en sin/cos),
-# - variables météo (Temp, HR, Vent).
-# Remarque: on N'UTILISE PAS I_diff comme feature pour éviter une « aide » trop facile.
-
-# ---------- Fonctions utilitaires géométrie (réutilisent tes defs plus haut) ----------
-def features_for_index(idx, lat_rad, ls, lon):
-    """Construit les features géométriques pour l'index horaire absolu idx (0..N-1)."""
-    J = (idx // 24) + 1                   # jour julien 1..365
-    hour = idx % 24                       # heure locale 0..23
-    Et = equation_of_time_hours(J)        # h
-    Dhg = Dhg_hours(ls, lon)              # h
-    Tsv = hour - DT + Dhg + Et
-    w   = hour_angle_rad(Tsv)
-    dec = declination_deg(J)
-    h   = elevation_rad(LAT_RAD, dec, w)
-    Oz  = zenith_rad(LAT_RAD, dec, w)
-    cosz = max(0.0, math.cos(Oz))
-    sinh = max(0.0, math.sin(h))
-    E0  = E0_correction(J)
-
-    # Encodage cyclique du jour & de l'heure
-    day_sin  = math.sin(2*pi*J/365.0)
-    day_cos  = math.cos(2*pi*J/365.0)
-    hr_sin   = math.sin(2*pi*hour/24.0)
-    hr_cos   = math.cos(2*pi*hour/24.0)
-
-    # Estimateur clair-ciel simple (puissance extra-atmosphérique projetée horizontale)
-    I0_clear = I0 * E0 * cosz  # W/m² (0 la nuit)
-
-    return np.array([cosz, sinh, I0_clear, day_sin, day_cos, hr_sin, hr_cos])
-
-
-
-# ---------- Construction du jeu de données (X, y) ----------
-# On génère les features géométriques pour chaque heure, puis on concatène météo.
-geom_feats = np.vstack([features_for_index(i, LAT_RAD, LS, LON_DEG) for i in range(N)])   # (N, 7)
-meteo_feats = np.stack([T_air, RH, Wind], axis=1)                                         # (N, 3)
-
-X_all = np.hstack([geom_feats, meteo_feats])  # (N, 10) = [cosz, sinh, I0_clear, day_sin, day_cos, hr_sin, hr_cos, T, RH, Wind]
-y_all = I_glob.copy()                          # cible = GHI mesuré
-
-# ---------- Filtrage « jour » pour apprentissage (éviter les zéros de nuit) ----------
-# On apprend quand cosz>0 (soleil géométriquement au-dessus de l’horizon) ET GHI > petit seuil
-mask_day_learn = (X_all[:, 0] > 0.0) & (y_all > 5.0)  # X_all[:,0] = cosz
-X = X_all[mask_day_learn]
-y = y_all[mask_day_learn]
-
-print("ANN — échantillons jour pour l'apprentissage :", X.shape[0])
-
-# ---------- Split / scaling ----------
-X_train, X_test, y_train, y_test = train_test_split(
-    X, y, test_size=0.2, random_state=42
-)
-
-scaler = StandardScaler()
-X_train = scaler.fit_transform(X_train)
-X_test  = scaler.transform(X_test)
-
-# ---------- Modèle ANN ----------
-model = Sequential([
-    Dense(128, activation='relu', input_shape=(X_train.shape[1],)),
+I_diff = data[:, 0]   # Diffuse (W/m²)
+I_glob = data[:, 1]   # Global  (W/m²)
+T_air  = data[:, 2]   # Température (°C)
+RH     = data[:, 3]   # Humidité relative (%)
+Wind   = data[:, 4]   # Vent (m/s)
+
+mask_valid = (I_diff > 0) & np.isfinite(I_glob)
+I_diff, I_glob, T_air, RH, Wind = I_diff[mask_valid], I_glob[mask_valid], T_air[mask_valid], RH[mask_valid], Wind[mask_valid]
+
+# Création du jeu de données
+features = np.stack([I_diff, I_glob, T_air, RH, Wind], axis=1)
+target = I_glob
+
+# Normalisation
+scaler_x = StandardScaler()
+scaler_y = StandardScaler()
+X_scaled = scaler_x.fit_transform(features)
+y_scaled = scaler_y.fit_transform(target.reshape(-1, 1))
+
+
+# Conversion en séquences pour RNN
+def create_sequences(X, y, seq_len=24):
+    Xs, ys = [], []
+    for i in range(len(X) - seq_len):
+        Xs.append(X[i:i+seq_len])
+        ys.append(y[i+seq_len])
+    return np.array(Xs), np.array(ys)
+
+SEQ_LEN = 24  # séquence de 24h
+X_seq, y_seq = create_sequences(X_scaled, y_scaled, SEQ_LEN)
+
+# Split train/test
+X_train, X_test, y_train, y_test = train_test_split(X_seq, y_seq, test_size=0.2, shuffle=False)
+
+# -----------------------------
+# Modèle RNN (Simple LSTM)
+# -----------------------------
+from tensorflow.keras.models import Sequential
+from tensorflow.keras.layers import LSTM, Dense, Dropout
+
+rnn_model = Sequential([
+    LSTM(64, activation='tanh', input_shape=(SEQ_LEN, X_train.shape[2]), return_sequences=False),
     Dropout(0.2),
-    Dense(64, activation='relu'),
-    Dense(1)  # sortie continue : GHI (W/m²)
+    Dense(32, activation='relu'),
+    Dense(1)
 ])
 
-model.compile(optimizer='adam', loss='mse', metrics=['mae'])
+rnn_model.compile(optimizer='adam', loss='mse', metrics=['mae'])
 
-# Early stopping pour éviter l'overfitting
-es = EarlyStopping(monitor='val_loss', patience=15, restore_best_weights=True)
+# Entraînement
+es = EarlyStopping(monitor='val_loss', patience=10, restore_best_weights=True)
 
-hist = model.fit(
+history = rnn_model.fit(
     X_train, y_train,
     validation_data=(X_test, y_test),
-    epochs=200,
-    batch_size=64,
-    callbacks=[es],
-    verbose=0
+    epochs=100,
+    batch_size=32,
+    verbose=1,
+    callbacks=[es]
 )
 
-# ---------- Évaluation ----------
-y_pred = model.predict(X_test, verbose=0).ravel()
-mae = mean_absolute_error(y_test, y_pred)
-rmse = mean_squared_error(y_test, y_pred, squared=False)
-r2 = r2_score(y_test, y_pred)
+# Évaluation
+y_pred_scaled = rnn_model.predict(X_test)
+y_pred = scaler_y.inverse_transform(y_pred_scaled)
+y_true = scaler_y.inverse_transform(y_test)
 
-print("ANN (prédiction instantanée GHI) -> MAE: %.1f W/m², RMSE: %.1f W/m², R²: %.3f" % (mae, rmse, r2))
+mae = mean_absolute_error(y_true, y_pred)
+rmse = mean_squared_error(y_true, y_pred, squared=False)
+r2 = r2_score(y_true, y_pred)
 
-# (Optionnel) métrique %MBE sur le test
-p_mbe = 100.0 * np.mean(y_pred - y_test) / (np.mean(y_test) + 1e-9)
-print("ANN (test) -> %%MBE: %.2f%%" % p_mbe)
+print("RNN (LSTM) — prédiction séquentielle GHI")
+print(f"MAE  : {mae:.2f} W/m²")
+print(f"RMSE : {rmse:.2f} W/m²")
+print(f"R²   : {r2:.3f}")
 
-
-
-# Comparaison sur l’ensemble test
-plt.figure(figsize=(6,6))
-plt.scatter(y_test, y_pred, alpha=0.4, edgecolor='k')
-plt.plot([0, max(y_test)], [0, max(y_test)], 'r--', label='y = x')
-plt.xlabel("GHI mesuré (W/m²)")
-plt.ylabel("GHI prédit (W/m²)")
-plt.title("Prédiction instantanée du rayonnement global (ANN)")
+# -----------------------------
+# Visualisation
+# -----------------------------
+plt.figure(figsize=(10,5))
+plt.plot(y_true[:200], label='Mesuré')
+plt.plot(y_pred[:200], label='Prédit (RNN)', alpha=0.8)
+plt.xlabel("Heures (extrait)")
+plt.ylabel("Rayonnement global (W/m²)")
+plt.title("RNN — Prédiction séquentielle du rayonnement global")
 plt.legend()
-plt.grid(True)
-plt.tight_layout()
-plt.show()
-
-# Distribution des erreurs
-errors = y_pred - y_test
-plt.figure(figsize=(6,4))
-plt.hist(errors, bins=40, color='orange', alpha=0.7)
-plt.xlabel("Erreur (Prédit - Mesuré)")
-plt.ylabel("Fréquence")
-plt.title("Distribution des erreurs (ANN)")
 plt.grid(True)
 plt.tight_layout()
 plt.show()
