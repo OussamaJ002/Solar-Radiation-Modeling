@@ -1,21 +1,27 @@
 import math
+import pandas as pd
+from math import sin, cos, radians, pi
 import matplotlib.pyplot as plt
 import numpy as np
 import datetime as dt
 from pathlib import Path
 from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import Dense
 from sklearn.model_selection import train_test_split
 from statsmodels.tsa.statespace.sarimax import SARIMAX
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+from tensorflow.keras.layers import Dense, Dropout
+from tensorflow.keras.callbacks import EarlyStopping
 
 # Import data
-file =  "Marrakech_data.dat"
+file =  "Marrakech_data.dat"   # 5 colonnes : Diffuse, Global, Temp, HR, Vent (tabulations)
 
 # Coordonnées de Meknès en deg
-lalt=33.89
-log=-5.55
-alt=466
-# Coordonnées de Meknès en rad
+lalt=33.89   #Laltitude
+log=-5.55    #Longitude
+alt=466      #Altitude
+
+# Coordonnées de Meknès en radians
 lalt1=math.radians(lalt)
 log1=math.radians(log)
 # longitude standard
@@ -24,8 +30,10 @@ Ls=0
 DT=1
 # Différence du temps
 Dhg=4/60*(Ls-log)
+
+
 #
-I0=1367
+I0=1367         # W/m² (constante solaire)
 
 # Model ASHRAE
 dtype = [('Month', int), ('A_ASHRAE', float), ('B_ASHRAE', float), ('C_ASHRAE', float)]
@@ -45,8 +53,17 @@ data = [
     (11, 1221, 0.149, 0.063),
     (12, 1234, 0.142, 0.057)
 ]
+
+pd_ashrae = pd.DataFrame(data)
+pd_ashrae = pd_ashrae.astype(float)
+pd_ashrae.columns = ['Date', 'A', 'B', 'C']
+
+print("=============")
+print()
+print("=============")
 # Create the structured NumPy array
 data_ASHRAE = np.array(data, dtype=dtype)
+print(data_ASHRAE)
 
 # Arrays
 
@@ -69,7 +86,7 @@ mm = 0
 albedo = 0.2
 
 T9=[]
-
+T99=[]
 for m in range(1, 13):
     
     if m in [1, 3, 5, 7, 8, 10, 12]:
@@ -83,16 +100,12 @@ for m in range(1, 13):
         n = 0
         i += 1
 
-
         # REPLACE these 5 lines:
-        # J = Dm + 31*(m-1)
-        # if m >= 3:
-        #     J = (dt.date(2025, m, Dm) - dt.date(2025, 1, 1)).days + 1
-        # else:
-        #     J = J
-
-        # WITH this single exact line:
-        J = (dt.date(2025, m, Dm) - dt.date(2025, 1, 1)).days + 1
+        J = Dm + 31*(m-1)
+        if m >= 3:
+            J = J - math.floor(0.4*m+2.3)
+        else:
+            J = J
 
         if J == 1:
             k = 1
@@ -103,11 +116,15 @@ for m in range(1, 13):
 
 
         # Access A, B, and C only if there is a match for the entered month
-        matching_month = data_ASHRAE['Month'] == m
+        matching_month = pd_ashrae['Date'] == m
+        
+        
+        #matching_month = data_ASHRAE['Month'] == m
         if np.any(matching_month):
-            A_ASHRAE = data_ASHRAE[matching_month]['A_ASHRAE'][0]
-            B_ASHRAE = data_ASHRAE[matching_month]['B_ASHRAE'][0]
-            C_ASHRAE = data_ASHRAE[matching_month]['C_ASHRAE'][0]
+            A_ASHRAE = pd_ashrae.loc[matching_month, 'A'].iloc[0]
+            B_ASHRAE = pd_ashrae.loc[matching_month, 'B'].iloc[0]
+            C_ASHRAE = pd_ashrae.loc[matching_month, 'C'].iloc[0]
+
         else:
             print(f"No data found for the entered month {m}. Please enter a valid month.")
             exit()
@@ -139,9 +156,10 @@ for m in range(1, 13):
             Oz = math.acos(math.sin(lalt1)*math.sin(math.radians(Dec))+math.cos(lalt1)*math.cos(math.radians(Dec))*math.cos(w))
 
 
+            T99.append(mm)
+
             # Lever ou coucher du soleil
-            if h >=0:
-                
+            if h >0:
                 
                 # Model El Mghouchi
                 Edirect_EL_Maghouchi.append(I0*E0*fact_turbidité*math.exp(-0.13/math.sin(h))*math.sin(h))
@@ -158,6 +176,8 @@ for m in range(1, 13):
                 Ediffus_ASHRAE.append(C_ASHRAE * Edirect_ASHRAE[-1])
                 EG_ASHRAE.append(Edirect_ASHRAE[-1] * math.cos(Oz) + Ediffus_ASHRAE[-1])
                 
+                T99.pop(-1)
+                
                 T9.append(mm)
                 mm += 1
 
@@ -166,7 +186,7 @@ El_Maghouchi_Model=[Edirect_EL_Maghouchi, Ediffus_EL_Maghouchi, EG_EL_Maghouchi]
 COOPER_Model=[Edirect_COOPER, Ediffus_COOPER, EG_COOPER]
 ASHRAE_Model=[Edirect_ASHRAE, Ediffus_ASHRAE, EG_ASHRAE]
 
-
+print(T99)
 
 # Plotting solar radiation components for all models in separate subplots
 
@@ -287,33 +307,35 @@ plt.show()
 # contre mesures Global (fichier 5 colonnes : Diffuse | Global | Temp | HR | Vent)
 # ------------------------------------------------------------
 
-import math
-import numpy as np
-
 # =========================
 # 0) PARAMÈTRES & DONNÉES
 # =========================
 
-FILE = "Marrakech_data.dat"   # 5 colonnes : Diffuse, Global, Temp, HR, Vent (tabulations)
+data_mar = pd.read_csv(file, delimiter='\t')
+data_mar.columns = ['I_diff', 'I_glob', 'T_air', 'RH', 'Wind']
+print("==========================")
+print("Show the marrakech file")
+print(data_mar)
+print("==========================")
+
+
+
 
 # Coordonnées (Marrakech par défaut — cohérent avec ton fichier)
 LAT_DEG = 31.63
 LON_DEG = -8.01
 ALT_M   = 466
 
-# Si tu veux Meknès, décommente :
-# LAT_DEG = 33.89
-# LON_DEG = -5.55
-# ALT_M   = 466
 
-I0 = 1367.0             # W/m² (constante solaire)
+
+
 LS = 0.0                # Longitude standard (Maroc ~ UTC+0)
 DT = 1.0                # pas horaire (h)
 LAT_RAD = math.radians(LAT_DEG)
 
 # Charger les mesures
 # Ton extrait montre des tabulations -> np.loadtxt() sans delimiter explicite marche.
-data = np.loadtxt(FILE)
+data = np.loadtxt(file)
 I_diff = data[:, 0]     # Diffuse (W/m²)
 I_glob = data[:, 1]     # Global  (W/m²)
 T_air  = data[:, 2]     # Temp (°C)
@@ -396,12 +418,14 @@ EG_EL_full = np.full(N, np.nan)
 EG_AS_full = np.full(N, np.nan)
 EG_CO_full = np.full(N, np.nan)
 
+
+test = np.full(N, np.nan)
 # =========================
 # 4) BOUCLE ANNUELLE (JOURS x HEURES)
 # =========================
 
 Dhg = Dhg_hours(LS, LON_DEG)
-
+i=0
 # On parcourt les jours 1..NDAYS (si N=8760, NDAYS=365)
 for day0 in range(NDAYS):
     J = day0 + 1                       # jour julien 1..365
@@ -418,6 +442,9 @@ for day0 in range(NDAYS):
     for hour in range(24):
         # index absolu dans 0..N-1
         idx = day0*24 + hour
+        
+        test[i]=idx
+        i+=1
         if idx >= N:
             break
 
@@ -457,12 +484,14 @@ for day0 in range(NDAYS):
         EG_CO_full[idx] = Eglob_co
         EG_AS_full[idx] = Eglob_as
 
+
+
 # =========================
 # 5) MÉTRIQUES ALIGNÉES
 # =========================
 
 # Masque "jour" léger côté mesures pour écarter bruit ~0 la nuit
-day_mask = I_glob > 5.0
+day_mask = I_glob > 0.0
 
 mask_EL = (~np.isnan(EG_EL_full)) & np.isfinite(I_glob) & day_mask
 mask_CO = (~np.isnan(EG_CO_full)) & np.isfinite(I_glob) & day_mask
@@ -470,9 +499,41 @@ mask_AS = (~np.isnan(EG_AS_full)) & np.isfinite(I_glob) & day_mask
 
 print("Nb points valides -> EL:", mask_EL.sum(), "AS:", mask_AS.sum(), "CO:", mask_CO.sum())
 
-def mbe(yhat, y):  return np.mean(yhat - y)
-def mae(yhat, y):  return np.mean(np.abs(yhat - y))
-def rmse(yhat, y): return np.sqrt(np.mean((yhat - y)**2))
+print("========================================================================================================")
+data_computed_gpt = pd.DataFrame({'Time':test,
+                                  'Eg':EG_EL_full})
+mask_computed_gpt = I_glob > 5
+filterd_computed_gpt = data_computed_gpt[day_mask]
+print(filterd_computed_gpt)
+
+
+print("New dataframe of data computed by model made by gpt we want to check the length of data")
+print(EG_EL_full[day_mask])
+print("========================================================================================================")
+
+
+
+print("========================================================================================================")
+print("Dataframe made by me")
+test_1 = pd.DataFrame({
+    'Temps' : T9,
+    'EG_EL_Maghouchi': EG_EL_Maghouchi
+})
+
+print("We show time")
+print(test_1)
+print("========================================================================================================")
+
+
+
+
+
+def mbe(yhat, y):
+    return np.mean(yhat - y)
+def mae(yhat, y):
+    return np.mean(np.abs(yhat - y))
+def rmse(yhat, y):
+    return np.sqrt(np.mean((yhat - y)**2))
 
 # Séries alignées (même index)
 MBE_EL = mbe(EG_EL_full[mask_EL], I_glob[mask_EL])
@@ -496,6 +557,13 @@ rmse_vals = {"ElMaghouchi": RMSE_EL, "Cooper": RMSE_CO, "ASHRAE": RMSE_AS}
 best = min(rmse_vals, key=rmse_vals.get)
 print(f"==> Modèle gagnant (RMSE) : {best}")
 
+# =========================
+# Use RNN to do predictions
+# =========================
+
+
+
+
 
 
 
@@ -507,15 +575,6 @@ print(f"==> Modèle gagnant (RMSE) : {best}")
 # - encodage calendrier (jour & heure en sin/cos),
 # - variables météo (Temp, HR, Vent).
 # Remarque: on N'UTILISE PAS I_diff comme feature pour éviter une « aide » trop facile.
-
-import numpy as np
-from math import sin, cos, radians, pi
-from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import StandardScaler
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import Dense, Dropout
-from tensorflow.keras.callbacks import EarlyStopping
 
 # ---------- Fonctions utilitaires géométrie (réutilisent tes defs plus haut) ----------
 def features_for_index(idx, lat_rad, ls, lon):
@@ -543,6 +602,8 @@ def features_for_index(idx, lat_rad, ls, lon):
     I0_clear = I0 * E0 * cosz  # W/m² (0 la nuit)
 
     return np.array([cosz, sinh, I0_clear, day_sin, day_cos, hr_sin, hr_cos])
+
+
 
 # ---------- Construction du jeu de données (X, y) ----------
 # On génère les features géométriques pour chaque heure, puis on concatène météo.
