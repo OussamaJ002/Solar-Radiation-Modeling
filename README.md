@@ -15,7 +15,9 @@ Three well-known analytical models are implemented:
 
 Model	Description
 El Maghouchi	Uses an atmospheric turbidity factor depending on the day of the year
+
 ASHRAE	Empirical model with monthly parameters A, B, and C
+
 COOPER	Simplified trigonometric model based on solar elevation
 
 Each model computes:
@@ -24,8 +26,7 @@ Direct irradiance (beam component)
 
 Diffuse irradiance (scattered component)
 
-Global irradiance (sum of direct + diffuse)
-for each daylight hour over a full year.
+Global irradiance (sum of direct + diffuse) for each daylight hour over a full year.
 
 The models use:
 
