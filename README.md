@@ -8,6 +8,7 @@ This project models and predicts global solar irradiance (GHI) for Meknès / Mar
 The script calculates hourly solar radiation components (direct, diffuse, and global) for three classical empirical models, then uses a deep learning approach (LSTM) to predict the same variable from measured meteorological data.
 
 ⚙️ Methodology
+
 1️⃣ Empirical Models
 
 Three well-known analytical models are implemented:
